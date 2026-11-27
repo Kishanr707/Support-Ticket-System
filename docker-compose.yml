@@ -1,46 +1,27 @@
-# docker-compose.yml
-#
-# Backend service for the Support Ticket System.
-# The SQLite database is mounted from the host machine so
-# ticket data persists even when the Docker container is recreated.
-#
-# Local database:
-#   ./tickets.db
-#
-# Database inside container:
-#   /app/tickets.db
-
-version: "3.9"
-
 services:
   backend:
     build:
       context: .
       dockerfile: Dockerfile
-
     container_name: ticket-priority-backend
-
     ports:
       - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://ticket_user:${DB_PASSWORD}@db:5432/tickets
+    depends_on:
+      - db
 
+  db:
+    image: postgres:16
+    container_name: tickets_db
+    environment:
+      POSTGRES_USER: ticket_user
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: tickets
+    ports:
+      - "5432:5432"
     volumes:
-      - ./tickets.db:/app/tickets.db
+      - pgdata:/var/lib/postgresql/data
 
-  # --- Frontend service ---
-  # Enable this once the frontend has its own Dockerfile.
-  #
-  # frontend:
-  #   build:
-  #     context: ../frontend-repo-name
-  #     dockerfile: Dockerfile
-  #
-  #   container_name: ticket-priority-frontend
-  #
-  #   ports:
-  #     - "3000:3000"
-  #
-  #   environment:
-  #     - REACT_APP_API_URL=http://backend:8000
-  #
-  #   depends_on:
-  #     - backend
+volumes:
+  pgdata:

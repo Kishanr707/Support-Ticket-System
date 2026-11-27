@@ -10,7 +10,7 @@ for future retraining.
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, DateTime, Float, Integer, String, Text
+from sqlalchemy import Boolean, Column, DateTime, Float, Integer, String, Text
 
 from src.db.database import Base
 
@@ -24,7 +24,7 @@ class Ticket(Base):
     # ML prediction
     predicted_priority = Column(String(20), nullable=False)
     confidence = Column(Float, nullable=False)
-    needs_human_review = Column(Integer, nullable=False, default=0)
+    needs_human_review = Column(Boolean, nullable=False, default=False)
 
     # Human feedback
     # NULL means the ticket has not been reviewed yet.
@@ -34,5 +34,19 @@ class Ticket(Base):
 
     created_at = Column(
         DateTime,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(100), nullable=False)
+    email = Column(String(255), unique=True, index=True, nullable=False)
+    password_hash = Column(String(255), nullable=False)
+    # "user", "agent" or "admin"
+    role = Column(String(20), nullable=False, default="user")
+    created_at = Column(
+        DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
     )

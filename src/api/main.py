@@ -23,7 +23,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
-
+from src.auth.routes import router as auth_router
 from src.db.database import get_db, init_db
 from src.db.models import Ticket
 from src.model.predict import predict_with_confidence, needs_human_review
@@ -31,7 +31,6 @@ from src.model.predict import predict_with_confidence, needs_human_review
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_db()
     yield
 
 
@@ -41,6 +40,7 @@ app = FastAPI(
     version="0.2.0",
     lifespan=lifespan,
 )
+app.include_router(auth_router)
 
 # CORS: without this, a browser blocks requests from a frontend running
 # on a different origin (e.g. localhost:3000) even if this server is up.
@@ -163,7 +163,7 @@ def list_tickets_for_review(db: Session = Depends(get_db)):
     return (
         db.query(Ticket)
         .filter(
-            Ticket.needs_human_review == 1,
+            Ticket.needs_human_review.is_(True),
             Ticket.confirmed_priority.is_(None),
         )
         .order_by(Ticket.created_at.desc())
