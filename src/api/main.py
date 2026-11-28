@@ -81,6 +81,7 @@ class PredictionResponse(BaseModel):
 class TicketOut(BaseModel):
     id: int
     ticket_text: str
+    user_id: Optional[int] = None
     predicted_priority: str
     confidence: float
     needs_human_review: bool
@@ -148,10 +149,11 @@ def predict_priority(
         )
 
     ticket = Ticket(
-        ticket_text=request.ticket_text,
-        predicted_priority=priority,
-        confidence=confidence,
-        needs_human_review=review_required,
+    ticket_text=request.ticket_text,
+    predicted_priority=priority,
+    confidence=confidence,
+    needs_human_review=review_required,
+    user_id=user.id,
     )
     db.add(ticket)
     db.commit()
@@ -189,6 +191,20 @@ def list_tickets_for_review(
             Ticket.needs_human_review.is_(True),
             Ticket.confirmed_priority.is_(None),
         )
+        .order_by(Ticket.created_at.desc())
+        .all()
+    )
+
+
+@app.get("/tickets/mine", response_model=List[TicketOut])
+def list_my_tickets(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """List the logged-in user's own tickets, most recent first."""
+    return (
+        db.query(Ticket)
+        .filter(Ticket.user_id == user.id)
         .order_by(Ticket.created_at.desc())
         .all()
     )

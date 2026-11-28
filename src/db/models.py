@@ -10,7 +10,7 @@ for future retraining.
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, Column, DateTime, Float, Integer, String, Text
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text
 
 from src.db.database import Base
 
@@ -20,6 +20,9 @@ class Ticket(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     ticket_text = Column(Text, nullable=False)
+    # Who submitted the ticket. Nullable so tickets created before this
+    # change (which have no owner) stay valid.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
 
     # ML prediction
     predicted_priority = Column(String(20), nullable=False)
