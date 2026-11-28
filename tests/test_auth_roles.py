@@ -60,3 +60,9 @@ def test_admin_routes_no_token_returns_401(method, path, body):
 def test_admin_routes_reject_non_admins(role, method, path, body):
     _login_as(role)
     assert client.request(method, path, json=body).status_code == 403
+
+@pytest.mark.parametrize("role", ["user", "agent"])
+def test_assign_rejects_non_admins(role):
+    _login_as(role)
+    response = client.patch("/tickets/1/assign", json={"agent_id": 1})
+    assert response.status_code == 403

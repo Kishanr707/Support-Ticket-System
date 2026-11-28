@@ -243,3 +243,41 @@ def test_mine_returns_only_own_tickets():
 
     _login_as(2)
     assert client.get("/tickets/mine").json() == []
+
+def test_admin_can_assign_ticket_to_agent():
+    db = TestingSessionLocal()
+    agent = User(name="Ag", email="ag@example.com", password_hash="x", role="agent")
+    db.add(agent)
+    db.commit()
+    db.refresh(agent)
+    agent_id = agent.id
+    db.close()
+
+    ticket_id = client.post("/predict", json={"ticket_text": "the vpn is down"}).json()["ticket_id"]
+
+    app.dependency_overrides[get_current_user] = lambda: User(
+        id=999, name="A", email="a@example.com", role="admin"
+    )
+    response = client.patch(f"/tickets/{ticket_id}/assign", json={"agent_id": agent_id})
+
+    assert response.status_code == 200
+    assert response.json()["assigned_to"] == agent_id
+
+
+def test_cannot_assign_ticket_to_normal_user():
+    db = TestingSessionLocal()
+    plain = User(name="P", email="p@example.com", password_hash="x", role="user")
+    db.add(plain)
+    db.commit()
+    db.refresh(plain)
+    plain_id = plain.id
+    db.close()
+
+    ticket_id = client.post("/predict", json={"ticket_text": "the vpn is down"}).json()["ticket_id"]
+
+    app.dependency_overrides[get_current_user] = lambda: User(
+        id=999, name="A", email="a@example.com", role="admin"
+    )
+    response = client.patch(f"/tickets/{ticket_id}/assign", json={"agent_id": plain_id})
+
+    assert response.status_code == 400
