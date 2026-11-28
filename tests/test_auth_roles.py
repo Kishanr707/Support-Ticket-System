@@ -42,3 +42,21 @@ def test_predict_without_token_returns_401():
 def test_normal_user_gets_403(method, path, body):
     _login_as("user")
     assert client.request(method, path, json=body).status_code == 403
+
+ADMIN_ONLY = [
+    ("get", "/admin/users", None),
+    ("patch", "/admin/users/1/role", {"role": "agent"}),
+]
+
+
+@pytest.mark.parametrize("method,path,body", ADMIN_ONLY)
+def test_admin_routes_no_token_returns_401(method, path, body):
+    _logged_out()
+    assert client.request(method, path, json=body).status_code == 401
+
+
+@pytest.mark.parametrize("role", ["user", "agent"])
+@pytest.mark.parametrize("method,path,body", ADMIN_ONLY)
+def test_admin_routes_reject_non_admins(role, method, path, body):
+    _login_as(role)
+    assert client.request(method, path, json=body).status_code == 403
