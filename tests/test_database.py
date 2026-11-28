@@ -12,7 +12,8 @@ from sklearn.pipeline import Pipeline
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
-
+from src.auth.deps import get_current_user
+from src.db.models import User
 from src.api.main import app
 from src.db.database import Base, get_db
 
@@ -199,3 +200,29 @@ def test_prediction_metadata_is_stored():
     assert ticket["id"] == prediction["ticket_id"]
     assert ticket["confidence"] == prediction["confidence"]
     assert ticket["needs_human_review"] == prediction["needs_human_review"]
+
+def test_admin_can_promote_user():
+    db = TestingSessionLocal()
+    target = User(name="T", email="t@example.com", password_hash="x", role="user")
+    db.add(target)
+    db.commit()
+    db.refresh(target)
+    target_id = target.id
+    db.close()
+
+    app.dependency_overrides[get_current_user] = lambda: User(
+        id=999, name="A", email="a@example.com", role="admin"
+    )
+    response = client.patch(f"/admin/users/{target_id}/role", json={"role": "agent"})
+
+    assert response.status_code == 200
+    assert response.json()["role"] == "agent"
+
+
+def test_admin_cannot_change_own_role():
+    app.dependency_overrides[get_current_user] = lambda: User(
+        id=999, name="A", email="a@example.com", role="admin"
+    )
+    response = client.patch("/admin/users/999/role", json={"role": "user"})
+    assert response.status_code == 400
+
