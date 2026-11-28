@@ -3,7 +3,8 @@
 Uses an in-memory SQLite database, overriding the get_db dependency, so
 these tests never touch the real tickets.db file.
 """
-
+from src.auth.deps import get_current_user
+from src.db.models import User
 import pytest
 from fastapi.testclient import TestClient
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -199,3 +200,19 @@ def test_prediction_metadata_is_stored():
     assert ticket["id"] == prediction["ticket_id"]
     assert ticket["confidence"] == prediction["confidence"]
     assert ticket["needs_human_review"] == prediction["needs_human_review"]
+
+def _login_as(user_id: int):
+    app.dependency_overrides[get_current_user] = lambda: User(
+        id=user_id, name="Tester", email=f"t{user_id}@example.com", role="user"
+    )
+
+
+def test_mine_returns_only_own_tickets():
+    """Users see their own tickets and nobody else's."""
+    _login_as(1)
+    client.post("/predict", json={"ticket_text": "the vpn is down"})
+
+    assert len(client.get("/tickets/mine").json()) == 1
+
+    _login_as(2)
+    assert client.get("/tickets/mine").json() == []
