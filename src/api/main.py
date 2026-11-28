@@ -84,6 +84,7 @@ class TicketOut(BaseModel):
     id: int
     ticket_text: str
     user_id: Optional[int] = None
+    assigned_to: Optional[int] = None
     predicted_priority: str
     confidence: float
     needs_human_review: bool
@@ -211,6 +212,54 @@ def list_my_tickets(
         .all()
     )
 
+class AssignRequest(BaseModel):
+    agent_id: Optional[int] = None  # None un-assigns the ticket
+
+
+@app.get("/tickets/assigned", response_model=List[TicketOut])
+def list_assigned_tickets(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_role("agent", "admin")),
+):
+    """Tickets assigned to the logged-in agent or admin."""
+    return (
+        db.query(Ticket)
+        .filter(Ticket.assigned_to == user.id)
+        .order_by(Ticket.created_at.desc())
+        .all()
+    )
+
+
+@app.patch("/tickets/{ticket_id}/assign", response_model=TicketOut)
+def assign_ticket(
+    ticket_id: int,
+    body: AssignRequest,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_role("admin")),
+):
+    """Assign a ticket to an agent or admin, or unassign it. Admins only."""
+    ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
+
+    if ticket is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Ticket {ticket_id} not found"
+        )
+
+    if body.agent_id is not None:
+        agent = db.query(User).filter(User.id == body.agent_id).first()
+
+        if agent is None or agent.role not in ("agent", "admin"):
+            raise HTTPException(
+                status_code=400,
+                detail="agent_id must be an existing agent or admin"
+            )
+
+    ticket.assigned_to = body.agent_id
+    db.commit()
+    db.refresh(ticket)
+
+    return ticket
 
 @app.post("/tickets/{ticket_id}/correct", response_model=TicketOut)
 def correct_ticket(

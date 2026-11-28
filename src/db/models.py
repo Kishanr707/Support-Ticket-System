@@ -23,6 +23,8 @@ class Ticket(Base):
     # Who submitted the ticket. Nullable so tickets created before this
     # change (which have no owner) stay valid.
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+        # The agent/admin responsible for this ticket (NULL = unassigned).
+    assigned_to = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
 
     # ML prediction
     predicted_priority = Column(String(20), nullable=False)
