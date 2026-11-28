@@ -1,13 +1,16 @@
 """
 src/api/main.py
 
-FastAPI wrapper around predict(), now with database logging.
+FastAPI wrapper around predict(), with database logging and
+role-based access control.
 
-Every /predict call is saved to the tickets table (predicted priority,
-not yet confirmed by a human). GET /tickets lists them — this is the
-data an admin correction dashboard would display. POST
-/tickets/{id}/correct is where a human submits the real priority,
-which is what any future retraining pipeline should train on.
+Access rules:
+    /health                       public
+    /auth/register, /auth/login   public
+    /predict                      any logged-in user
+    /tickets                      agent or admin
+    /tickets/review               agent or admin
+    /tickets/{id}/correct         agent or admin
 
 Run locally with:
     uvicorn src.api.main:app --reload
@@ -23,23 +26,28 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
+
+from src.auth.deps import get_current_user, require_role
 from src.auth.routes import router as auth_router
-from src.db.database import get_db, init_db
-from src.db.models import Ticket
-from src.model.predict import predict_with_confidence, needs_human_review
+from src.db.database import get_db
+from src.db.models import Ticket, User
+from src.model.predict import needs_human_review, predict_with_confidence
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Tables are created by Alembic migrations (alembic upgrade head),
+    # not by create_all at startup.
     yield
 
 
 app = FastAPI(
     title="Support Ticket Priority API",
     description="Predicts ticket priority (Blocker/Highest/High/Medium/Low) from ticket text.",
-    version="0.2.0",
+    version="0.3.0",
     lifespan=lifespan,
 )
+
 app.include_router(auth_router)
 
 # CORS: without this, a browser blocks requests from a frontend running
@@ -52,6 +60,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# ---------------------------------------------------------------------------
+# Schemas
+# ---------------------------------------------------------------------------
 
 
 class TicketRequest(BaseModel):
@@ -92,13 +105,7 @@ class CorrectionRequest(BaseModel):
     @field_validator("confirmed_priority")
     @classmethod
     def validate_priority(cls, value: str) -> str:
-        allowed_priorities = {
-            "Blocker",
-            "Highest",
-            "High",
-            "Medium",
-            "Low",
-        }
+        allowed_priorities = {"Blocker", "Highest", "High", "Medium", "Low"}
 
         if value not in allowed_priorities:
             raise ValueError(
@@ -109,6 +116,11 @@ class CorrectionRequest(BaseModel):
         return value
 
 
+# ---------------------------------------------------------------------------
+# Endpoints
+# ---------------------------------------------------------------------------
+
+
 @app.get("/health")
 def health():
     """Basic liveness check."""
@@ -116,12 +128,15 @@ def health():
 
 
 @app.post("/predict", response_model=PredictionResponse)
-def predict_priority(request: TicketRequest, db: Session = Depends(get_db)):
+def predict_priority(
+    request: TicketRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     """Predict the priority of a single ticket from its text, and log
-    the prediction to the database.
+    the prediction to the database. Requires a logged-in user.
 
     Request body:  {"ticket_text": "the vpn is down"}
-    Response body: {"priority": "High", "ticket_id": 42}
     """
     try:
         priority, confidence = predict_with_confidence(request.ticket_text)
@@ -133,33 +148,41 @@ def predict_priority(request: TicketRequest, db: Session = Depends(get_db)):
         )
 
     ticket = Ticket(
-    ticket_text=request.ticket_text,
-    predicted_priority=priority,
-    confidence=confidence,
-    needs_human_review=review_required,
+        ticket_text=request.ticket_text,
+        predicted_priority=priority,
+        confidence=confidence,
+        needs_human_review=review_required,
     )
     db.add(ticket)
     db.commit()
     db.refresh(ticket)
 
     return PredictionResponse(
-    priority=priority,
-    confidence=confidence,
-    needs_human_review=review_required,
-    ticket_id=ticket.id,
-    )    
-
+        priority=priority,
+        confidence=confidence,
+        needs_human_review=review_required,
+        ticket_id=ticket.id,
+    )
 
 
 @app.get("/tickets", response_model=List[TicketOut])
-def list_tickets(db: Session = Depends(get_db)):
-    """List all logged tickets, most recent first. This is the data an
-    admin correction dashboard would display."""
+def list_tickets(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_role("agent", "admin")),
+):
+    """List all logged tickets, most recent first. Agents and admins only."""
     return db.query(Ticket).order_by(Ticket.created_at.desc()).all()
 
+
+# NOTE: this route must stay above any /tickets/{ticket_id} GET route,
+# otherwise "review" would be read as a ticket id.
 @app.get("/tickets/review", response_model=List[TicketOut])
-def list_tickets_for_review(db: Session = Depends(get_db)):
-    """List tickets that require human review and have not been corrected."""
+def list_tickets_for_review(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_role("agent", "admin")),
+):
+    """List tickets that require human review and have not been corrected.
+    Agents and admins only."""
     return (
         db.query(Ticket)
         .filter(
@@ -170,9 +193,16 @@ def list_tickets_for_review(db: Session = Depends(get_db)):
         .all()
     )
 
+
 @app.post("/tickets/{ticket_id}/correct", response_model=TicketOut)
-def correct_ticket(ticket_id: int, correction: CorrectionRequest, db: Session = Depends(get_db)):
+def correct_ticket(
+    ticket_id: int,
+    correction: CorrectionRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_role("agent", "admin")),
+):
     """Submit the human-confirmed correct priority for a ticket.
+    Agents and admins only.
 
     This is the feedback-loop endpoint: any future retraining pipeline
     should train on confirmed_priority, never predicted_priority.

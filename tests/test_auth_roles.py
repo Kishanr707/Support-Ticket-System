@@ -1,0 +1,44 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from src.api.main import app
+from src.auth.deps import get_current_user
+from src.db.models import User
+
+client = TestClient(app)
+
+BODY = {"confirmed_priority": "Low"}
+
+AGENT_ONLY = [
+    ("get", "/tickets", None),
+    ("get", "/tickets/review", None),
+    ("post", "/tickets/1/correct", BODY),
+]
+
+
+def _login_as(role: str):
+    app.dependency_overrides[get_current_user] = lambda: User(
+        id=2, name="Tester", email="tester@example.com", role=role
+    )
+
+
+def _logged_out():
+    app.dependency_overrides.pop(get_current_user, None)
+
+
+@pytest.mark.parametrize("method,path,body", AGENT_ONLY)
+def test_no_token_returns_401(method, path, body):
+    _logged_out()
+    assert client.request(method, path, json=body).status_code == 401
+
+
+def test_predict_without_token_returns_401():
+    _logged_out()
+    response = client.post("/predict", json={"ticket_text": "vpn down"})
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize("method,path,body", AGENT_ONLY)
+def test_normal_user_gets_403(method, path, body):
+    _login_as("user")
+    assert client.request(method, path, json=body).status_code == 403
