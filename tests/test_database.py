@@ -202,6 +202,7 @@ def test_prediction_metadata_is_stored():
     assert ticket["confidence"] == prediction["confidence"]
     assert ticket["needs_human_review"] == prediction["needs_human_review"]
 
+
 def test_admin_can_promote_user():
     db = TestingSessionLocal()
     target = User(name="T", email="t@example.com", password_hash="x", role="user")
@@ -226,6 +227,7 @@ def test_admin_cannot_change_own_role():
     )
     response = client.patch("/admin/users/999/role", json={"role": "user"})
     assert response.status_code == 400
+
 
 
 def _login_as(user_id: int):
