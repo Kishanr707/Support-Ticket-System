@@ -22,7 +22,8 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
+from sqlalchemy.exc import IntegrityError
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
@@ -131,17 +132,42 @@ def health():
     return {"status": "ok"}
 
 
+def _prediction_from_ticket(ticket: Ticket) -> PredictionResponse:
+    return PredictionResponse(
+        priority=ticket.predicted_priority,
+        confidence=ticket.confidence,
+        needs_human_review=ticket.needs_human_review,
+        ticket_id=ticket.id,
+    )
+
+
+def _find_by_key(db: Session, user_id: int, key: str) -> Optional[Ticket]:
+    return (
+        db.query(Ticket)
+        .filter(Ticket.user_id == user_id, Ticket.idempotency_key == key)
+        .first()
+    )
+
+
 @app.post("/predict", response_model=PredictionResponse)
 def predict_priority(
     request: TicketRequest,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    idempotency_key: Optional[str] = Header(default=None, min_length=1, max_length=64),
 ):
-    """Predict the priority of a single ticket from its text, and log
-    the prediction to the database. Requires a logged-in user.
+    """Predict the priority of a ticket and log it. Requires a logged-in user.
 
-    Request body:  {"ticket_text": "the vpn is down"}
+    Send an `Idempotency-Key` header to make retries safe: repeating a
+    request with the same key returns the original ticket instead of
+    creating a second one.
     """
+    # Fast path: this key was already used, so return the original ticket.
+    if idempotency_key:
+        existing = _find_by_key(db, user.id, idempotency_key)
+        if existing:
+            return _prediction_from_ticket(existing)
+
     try:
         priority, confidence = predict_with_confidence(request.ticket_text)
         review_required = needs_human_review(priority, confidence)
@@ -152,22 +178,29 @@ def predict_priority(
         )
 
     ticket = Ticket(
-    ticket_text=request.ticket_text,
-    predicted_priority=priority,
-    confidence=confidence,
-    needs_human_review=review_required,
-    user_id=user.id,
-    )
-    db.add(ticket)
-    db.commit()
-    db.refresh(ticket)
-
-    return PredictionResponse(
-        priority=priority,
+        ticket_text=request.ticket_text,
+        predicted_priority=priority,
         confidence=confidence,
         needs_human_review=review_required,
-        ticket_id=ticket.id,
+        user_id=user.id,
+        idempotency_key=idempotency_key,
     )
+    db.add(ticket)
+    try:
+        db.commit()
+    except IntegrityError:
+        # Two requests with the same key arrived at the same moment and
+        # the other one won. The database constraint caught it, so return
+        # the ticket that was created.
+        db.rollback()
+        if idempotency_key:
+            existing = _find_by_key(db, user.id, idempotency_key)
+            if existing:
+                return _prediction_from_ticket(existing)
+        raise
+    db.refresh(ticket)
+
+    return _prediction_from_ticket(ticket)
 
 
 @app.get("/tickets", response_model=List[TicketOut])

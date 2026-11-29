@@ -283,3 +283,30 @@ def test_cannot_assign_ticket_to_normal_user():
     response = client.patch(f"/tickets/{ticket_id}/assign", json={"agent_id": plain_id})
 
     assert response.status_code == 400
+
+def test_same_idempotency_key_creates_one_ticket():
+    """A retried submission returns the original ticket, not a duplicate."""
+    headers = {"Idempotency-Key": "abc-123"}
+    first = client.post("/predict", json={"ticket_text": "the vpn is down"}, headers=headers)
+    second = client.post("/predict", json={"ticket_text": "the vpn is down"}, headers=headers)
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first.json()["ticket_id"] == second.json()["ticket_id"]
+    assert len(client.get("/tickets").json()) == 1
+
+
+def test_different_idempotency_keys_create_separate_tickets():
+    first = client.post("/predict", json={"ticket_text": "the vpn is down"},
+                        headers={"Idempotency-Key": "key-1"})
+    second = client.post("/predict", json={"ticket_text": "the vpn is down"},
+                         headers={"Idempotency-Key": "key-2"})
+
+    assert first.json()["ticket_id"] != second.json()["ticket_id"]
+
+
+def test_no_idempotency_key_still_creates_separate_tickets():
+    first = client.post("/predict", json={"ticket_text": "the vpn is down"})
+    second = client.post("/predict", json={"ticket_text": "the vpn is down"})
+
+    assert first.json()["ticket_id"] != second.json()["ticket_id"]
