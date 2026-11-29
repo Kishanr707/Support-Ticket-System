@@ -27,7 +27,7 @@ from sqlalchemy.exc import IntegrityError
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
-
+from sqlalchemy.orm.exc import StaleDataError
 from src.auth.deps import get_current_user, require_role
 from src.auth.routes import router as auth_router
 from src.admin.routes import router as admin_router
@@ -86,6 +86,7 @@ class TicketOut(BaseModel):
     ticket_text: str
     user_id: Optional[int] = None
     assigned_to: Optional[int] = None
+    version: int
     predicted_priority: str
     confidence: float
     needs_human_review: bool
@@ -106,7 +107,7 @@ class CorrectionRequest(BaseModel):
         default="admin",
         description="Who made the correction",
     )
-
+    version: Optional[int] = None
     @field_validator("confirmed_priority")
     @classmethod
     def validate_priority(cls, value: str) -> str:
@@ -124,7 +125,23 @@ class CorrectionRequest(BaseModel):
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
+def _check_version(ticket: Ticket, expected: Optional[int]) -> None:
+    if expected is not None and ticket.version != expected:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Ticket was changed by someone else (now at version {ticket.version}). Reload and try again.",
+        )
 
+
+def _commit_or_conflict(db: Session) -> None:
+    try:
+        db.commit()
+    except StaleDataError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Ticket was changed by someone else at the same moment. Reload and try again.",
+        )
 
 @app.get("/health")
 def health():
@@ -247,6 +264,7 @@ def list_my_tickets(
 
 class AssignRequest(BaseModel):
     agent_id: Optional[int] = None  # None un-assigns the ticket
+    version: Optional[int] = None  # the version the client last saw
 
 
 @app.get("/tickets/assigned", response_model=List[TicketOut])
@@ -274,10 +292,8 @@ def assign_ticket(
     ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
 
     if ticket is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Ticket {ticket_id} not found"
-        )
+        raise HTTPException(status_code=404, detail=f"Ticket {ticket_id} not found")
+    _check_version(ticket, body.version)
 
     if body.agent_id is not None:
         agent = db.query(User).filter(User.id == body.agent_id).first()
@@ -289,7 +305,7 @@ def assign_ticket(
             )
 
     ticket.assigned_to = body.agent_id
-    db.commit()
+    _commit_or_conflict(db)
     db.refresh(ticket)
 
     return ticket
@@ -311,10 +327,12 @@ def correct_ticket(
     if ticket is None:
         raise HTTPException(status_code=404, detail=f"Ticket {ticket_id} not found")
 
+    _check_version(ticket, correction.version)
+
     ticket.confirmed_priority = correction.confirmed_priority
     ticket.corrected_by = correction.corrected_by
     ticket.corrected_at = datetime.now(timezone.utc)
-    db.commit()
+    _commit_or_conflict(db)
     db.refresh(ticket)
 
     return ticket

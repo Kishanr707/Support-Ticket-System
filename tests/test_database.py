@@ -310,3 +310,37 @@ def test_no_idempotency_key_still_creates_separate_tickets():
     second = client.post("/predict", json={"ticket_text": "the vpn is down"})
 
     assert first.json()["ticket_id"] != second.json()["ticket_id"]
+
+def test_stale_version_is_rejected_with_409():
+    """Two edits based on the same version: the second must be rejected."""
+    ticket_id = client.post("/predict", json={"ticket_text": "the vpn is down"}).json()["ticket_id"]
+    assert client.get("/tickets").json()[0]["version"] == 1
+
+    first = client.post(
+        f"/tickets/{ticket_id}/correct",
+        json={"confirmed_priority": "High", "version": 1},
+    )
+    assert first.status_code == 200
+    assert first.json()["version"] == 2
+
+    second = client.post(
+        f"/tickets/{ticket_id}/correct",
+        json={"confirmed_priority": "Low", "version": 1},
+    )
+    assert second.status_code == 409
+    # the first edit was not overwritten
+    assert client.get("/tickets").json()[0]["confirmed_priority"] == "High"
+
+
+def test_stale_version_blocks_assignment_too():
+    ticket_id = client.post("/predict", json={"ticket_text": "the vpn is down"}).json()["ticket_id"]
+    client.post(
+        f"/tickets/{ticket_id}/correct",
+        json={"confirmed_priority": "High", "version": 1},
+    )
+
+    response = client.patch(
+        f"/tickets/{ticket_id}/assign",
+        json={"agent_id": 1, "version": 1},
+    )
+    assert response.status_code == 409
