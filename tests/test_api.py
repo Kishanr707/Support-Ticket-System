@@ -102,7 +102,7 @@ def test_correct_ticket(client):
         f"/tickets/{ticket_id}/correct",
         json={
             "confirmed_priority": "Medium",
-            "corrected_by": "admin",
+            "corrected_by": "test_admin@example.com",
         },
     )
 
@@ -112,7 +112,7 @@ def test_correct_ticket(client):
 
     assert data["id"] == ticket_id
     assert data["confirmed_priority"] == "Medium"
-    assert data["corrected_by"] == "admin"
+    assert data["corrected_by"] == "test_admin@example.com"
     assert data["corrected_at"] is not None
 
 
@@ -132,7 +132,7 @@ def test_corrected_ticket_removed_from_review_queue(client):
         f"/tickets/{ticket_id}/correct",
         json={
             "confirmed_priority": "Medium",
-            "corrected_by": "admin",
+            "corrected_by": "test_admin@example.com",
         },
     )
 
@@ -163,7 +163,7 @@ def test_invalid_confirmed_priority_rejected(client):
         f"/tickets/{ticket_id}/correct",
         json={
             "confirmed_priority": "Urgent",
-            "corrected_by": "admin",
+            "corrected_by": "test_admin@example.com",
         },
     )
 

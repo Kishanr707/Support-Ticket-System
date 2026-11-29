@@ -148,8 +148,7 @@ def test_correct_ticket_updates_confirmed_priority():
     correct_response = client.post(
         f"/tickets/{ticket_id}/correct",
         json={
-            "confirmed_priority": "Highest",
-            "corrected_by": "test_admin",
+            "confirmed_priority": "Highest"
         },
     )
 
@@ -158,7 +157,7 @@ def test_correct_ticket_updates_confirmed_priority():
     data = correct_response.json()
 
     assert data["confirmed_priority"] == "Highest"
-    assert data["corrected_by"] == "test_admin"
+    assert data["corrected_by"] == "test_admin@example.com"
     assert data["corrected_at"] is not None
 
 
@@ -344,3 +343,15 @@ def test_stale_version_blocks_assignment_too():
         json={"agent_id": 1, "version": 1},
     )
     assert response.status_code == 409
+
+def test_corrected_by_cannot_be_spoofed():
+    """The client can't choose who the correction is attributed to."""
+    ticket_id = client.post("/predict", json={"ticket_text": "the vpn is down"}).json()["ticket_id"]
+
+    response = client.post(
+        f"/tickets/{ticket_id}/correct",
+        json={"confirmed_priority": "High", "corrected_by": "someone_else@example.com"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["corrected_by"] == "test_admin@example.com"

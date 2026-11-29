@@ -103,11 +103,8 @@ class CorrectionRequest(BaseModel):
         ...,
         description="The human-confirmed correct priority",
     )
-    corrected_by: str = Field(
-        default="admin",
-        description="Who made the correction",
-    )
-    version: Optional[int] = None
+    version: Optional[int] = None  # the version the client last saw
+
     @field_validator("confirmed_priority")
     @classmethod
     def validate_priority(cls, value: str) -> str:
@@ -330,7 +327,7 @@ def correct_ticket(
     _check_version(ticket, correction.version)
 
     ticket.confirmed_priority = correction.confirmed_priority
-    ticket.corrected_by = correction.corrected_by
+    ticket.corrected_by = user.email[:100]
     ticket.corrected_at = datetime.now(timezone.utc)
     _commit_or_conflict(db)
     db.refresh(ticket)
