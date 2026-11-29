@@ -148,8 +148,7 @@ def test_correct_ticket_updates_confirmed_priority():
     correct_response = client.post(
         f"/tickets/{ticket_id}/correct",
         json={
-            "confirmed_priority": "Highest",
-            "corrected_by": "test_admin",
+            "confirmed_priority": "Highest"
         },
     )
 
@@ -158,7 +157,7 @@ def test_correct_ticket_updates_confirmed_priority():
     data = correct_response.json()
 
     assert data["confirmed_priority"] == "Highest"
-    assert data["corrected_by"] == "test_admin"
+    assert data["corrected_by"] == "test_admin@example.com"
     assert data["corrected_at"] is not None
 
 
@@ -283,3 +282,76 @@ def test_cannot_assign_ticket_to_normal_user():
     response = client.patch(f"/tickets/{ticket_id}/assign", json={"agent_id": plain_id})
 
     assert response.status_code == 400
+
+def test_same_idempotency_key_creates_one_ticket():
+    """A retried submission returns the original ticket, not a duplicate."""
+    headers = {"Idempotency-Key": "abc-123"}
+    first = client.post("/predict", json={"ticket_text": "the vpn is down"}, headers=headers)
+    second = client.post("/predict", json={"ticket_text": "the vpn is down"}, headers=headers)
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first.json()["ticket_id"] == second.json()["ticket_id"]
+    assert len(client.get("/tickets").json()) == 1
+
+
+def test_different_idempotency_keys_create_separate_tickets():
+    first = client.post("/predict", json={"ticket_text": "the vpn is down"},
+                        headers={"Idempotency-Key": "key-1"})
+    second = client.post("/predict", json={"ticket_text": "the vpn is down"},
+                         headers={"Idempotency-Key": "key-2"})
+
+    assert first.json()["ticket_id"] != second.json()["ticket_id"]
+
+
+def test_no_idempotency_key_still_creates_separate_tickets():
+    first = client.post("/predict", json={"ticket_text": "the vpn is down"})
+    second = client.post("/predict", json={"ticket_text": "the vpn is down"})
+
+    assert first.json()["ticket_id"] != second.json()["ticket_id"]
+
+def test_stale_version_is_rejected_with_409():
+    """Two edits based on the same version: the second must be rejected."""
+    ticket_id = client.post("/predict", json={"ticket_text": "the vpn is down"}).json()["ticket_id"]
+    assert client.get("/tickets").json()[0]["version"] == 1
+
+    first = client.post(
+        f"/tickets/{ticket_id}/correct",
+        json={"confirmed_priority": "High", "version": 1},
+    )
+    assert first.status_code == 200
+    assert first.json()["version"] == 2
+
+    second = client.post(
+        f"/tickets/{ticket_id}/correct",
+        json={"confirmed_priority": "Low", "version": 1},
+    )
+    assert second.status_code == 409
+    # the first edit was not overwritten
+    assert client.get("/tickets").json()[0]["confirmed_priority"] == "High"
+
+
+def test_stale_version_blocks_assignment_too():
+    ticket_id = client.post("/predict", json={"ticket_text": "the vpn is down"}).json()["ticket_id"]
+    client.post(
+        f"/tickets/{ticket_id}/correct",
+        json={"confirmed_priority": "High", "version": 1},
+    )
+
+    response = client.patch(
+        f"/tickets/{ticket_id}/assign",
+        json={"agent_id": 1, "version": 1},
+    )
+    assert response.status_code == 409
+
+def test_corrected_by_cannot_be_spoofed():
+    """The client can't choose who the correction is attributed to."""
+    ticket_id = client.post("/predict", json={"ticket_text": "the vpn is down"}).json()["ticket_id"]
+
+    response = client.post(
+        f"/tickets/{ticket_id}/correct",
+        json={"confirmed_priority": "High", "corrected_by": "someone_else@example.com"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["corrected_by"] == "test_admin@example.com"

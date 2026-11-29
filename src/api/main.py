@@ -22,11 +22,12 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
+from sqlalchemy.exc import IntegrityError
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
-
+from sqlalchemy.orm.exc import StaleDataError
 from src.auth.deps import get_current_user, require_role
 from src.auth.routes import router as auth_router
 from src.admin.routes import router as admin_router
@@ -85,6 +86,7 @@ class TicketOut(BaseModel):
     ticket_text: str
     user_id: Optional[int] = None
     assigned_to: Optional[int] = None
+    version: int
     predicted_priority: str
     confidence: float
     needs_human_review: bool
@@ -101,10 +103,7 @@ class CorrectionRequest(BaseModel):
         ...,
         description="The human-confirmed correct priority",
     )
-    corrected_by: str = Field(
-        default="admin",
-        description="Who made the correction",
-    )
+    version: Optional[int] = None  # the version the client last saw
 
     @field_validator("confirmed_priority")
     @classmethod
@@ -123,7 +122,23 @@ class CorrectionRequest(BaseModel):
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
+def _check_version(ticket: Ticket, expected: Optional[int]) -> None:
+    if expected is not None and ticket.version != expected:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Ticket was changed by someone else (now at version {ticket.version}). Reload and try again.",
+        )
 
+
+def _commit_or_conflict(db: Session) -> None:
+    try:
+        db.commit()
+    except StaleDataError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Ticket was changed by someone else at the same moment. Reload and try again.",
+        )
 
 @app.get("/health")
 def health():
@@ -131,17 +146,42 @@ def health():
     return {"status": "ok"}
 
 
+def _prediction_from_ticket(ticket: Ticket) -> PredictionResponse:
+    return PredictionResponse(
+        priority=ticket.predicted_priority,
+        confidence=ticket.confidence,
+        needs_human_review=ticket.needs_human_review,
+        ticket_id=ticket.id,
+    )
+
+
+def _find_by_key(db: Session, user_id: int, key: str) -> Optional[Ticket]:
+    return (
+        db.query(Ticket)
+        .filter(Ticket.user_id == user_id, Ticket.idempotency_key == key)
+        .first()
+    )
+
+
 @app.post("/predict", response_model=PredictionResponse)
 def predict_priority(
     request: TicketRequest,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    idempotency_key: Optional[str] = Header(default=None, min_length=1, max_length=64),
 ):
-    """Predict the priority of a single ticket from its text, and log
-    the prediction to the database. Requires a logged-in user.
+    """Predict the priority of a ticket and log it. Requires a logged-in user.
 
-    Request body:  {"ticket_text": "the vpn is down"}
+    Send an `Idempotency-Key` header to make retries safe: repeating a
+    request with the same key returns the original ticket instead of
+    creating a second one.
     """
+    # Fast path: this key was already used, so return the original ticket.
+    if idempotency_key:
+        existing = _find_by_key(db, user.id, idempotency_key)
+        if existing:
+            return _prediction_from_ticket(existing)
+
     try:
         priority, confidence = predict_with_confidence(request.ticket_text)
         review_required = needs_human_review(priority, confidence)
@@ -152,22 +192,29 @@ def predict_priority(
         )
 
     ticket = Ticket(
-    ticket_text=request.ticket_text,
-    predicted_priority=priority,
-    confidence=confidence,
-    needs_human_review=review_required,
-    user_id=user.id,
-    )
-    db.add(ticket)
-    db.commit()
-    db.refresh(ticket)
-
-    return PredictionResponse(
-        priority=priority,
+        ticket_text=request.ticket_text,
+        predicted_priority=priority,
         confidence=confidence,
         needs_human_review=review_required,
-        ticket_id=ticket.id,
+        user_id=user.id,
+        idempotency_key=idempotency_key,
     )
+    db.add(ticket)
+    try:
+        db.commit()
+    except IntegrityError:
+        # Two requests with the same key arrived at the same moment and
+        # the other one won. The database constraint caught it, so return
+        # the ticket that was created.
+        db.rollback()
+        if idempotency_key:
+            existing = _find_by_key(db, user.id, idempotency_key)
+            if existing:
+                return _prediction_from_ticket(existing)
+        raise
+    db.refresh(ticket)
+
+    return _prediction_from_ticket(ticket)
 
 
 @app.get("/tickets", response_model=List[TicketOut])
@@ -214,6 +261,7 @@ def list_my_tickets(
 
 class AssignRequest(BaseModel):
     agent_id: Optional[int] = None  # None un-assigns the ticket
+    version: Optional[int] = None  # the version the client last saw
 
 
 @app.get("/tickets/assigned", response_model=List[TicketOut])
@@ -241,10 +289,8 @@ def assign_ticket(
     ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
 
     if ticket is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Ticket {ticket_id} not found"
-        )
+        raise HTTPException(status_code=404, detail=f"Ticket {ticket_id} not found")
+    _check_version(ticket, body.version)
 
     if body.agent_id is not None:
         agent = db.query(User).filter(User.id == body.agent_id).first()
@@ -256,7 +302,7 @@ def assign_ticket(
             )
 
     ticket.assigned_to = body.agent_id
-    db.commit()
+    _commit_or_conflict(db)
     db.refresh(ticket)
 
     return ticket
@@ -278,10 +324,12 @@ def correct_ticket(
     if ticket is None:
         raise HTTPException(status_code=404, detail=f"Ticket {ticket_id} not found")
 
+    _check_version(ticket, correction.version)
+
     ticket.confirmed_priority = correction.confirmed_priority
-    ticket.corrected_by = correction.corrected_by
+    ticket.corrected_by = user.email[:100]
     ticket.corrected_at = datetime.now(timezone.utc)
-    db.commit()
+    _commit_or_conflict(db)
     db.refresh(ticket)
 
     return ticket

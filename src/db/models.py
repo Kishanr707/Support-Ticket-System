@@ -10,7 +10,7 @@ for future retraining.
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 
 from src.db.database import Base
 
@@ -25,6 +25,10 @@ class Ticket(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
         # The agent/admin responsible for this ticket (NULL = unassigned).
     assigned_to = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+        # Client-supplied key that makes a submission safe to retry.
+    idempotency_key = Column(String(64), nullable=True)
+        # Optimistic locking: incremented automatically on every update.
+    version = Column(Integer, nullable=False, default=1, server_default="1")
 
     # ML prediction
     predicted_priority = Column(String(20), nullable=False)
@@ -41,6 +45,12 @@ class Ticket(Base):
         DateTime,
         default=lambda: datetime.now(timezone.utc),
     )
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "idempotency_key", name="uq_tickets_user_idempotency"),
+    )
+
+    __mapper_args__ = {"version_id_col": version}
 
 class User(Base):
     __tablename__ = "users"
