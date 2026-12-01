@@ -1,16 +1,21 @@
 """
 src/api/main.py
 
-FastAPI wrapper around predict(), with database logging and
-role-based access control.
+FastAPI wrapper around predict(), with database logging, role-based
+access control, duplicate-submission protection, optimistic locking and
+soft delete.
 
 Access rules:
-    /health                       public
-    /auth/register, /auth/login   public
-    /predict                      any logged-in user
-    /tickets                      agent or admin
-    /tickets/review               agent or admin
-    /tickets/{id}/correct         agent or admin
+    /health                          public
+    /auth/register, /auth/login      public
+    /predict                         any logged-in user
+    /tickets/mine                    any logged-in user
+    DELETE /tickets/{id}             admin (any) or owner (untouched only)
+    /tickets, /tickets/review        agent or admin
+    /tickets/assigned                agent or admin
+    /tickets/{id}/correct            agent or admin
+    /tickets/{id}/assign             admin
+    /admin/...                       admin
 
 Run locally with:
     uvicorn src.api.main:app --reload
@@ -23,14 +28,15 @@ from datetime import datetime, timezone
 from typing import List, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException
-from sqlalchemy.exc import IntegrityError
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
+
+from src.admin.routes import router as admin_router
 from src.auth.deps import get_current_user, require_role
 from src.auth.routes import router as auth_router
-from src.admin.routes import router as admin_router
 from src.db.database import get_db
 from src.db.models import Ticket, User
 from src.model.predict import needs_human_review, predict_with_confidence
@@ -46,7 +52,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Support Ticket Priority API",
     description="Predicts ticket priority (Blocker/Highest/High/Medium/Low) from ticket text.",
-    version="0.3.0",
+    version="0.4.0",
     lifespan=lifespan,
 )
 
@@ -119,9 +125,42 @@ class CorrectionRequest(BaseModel):
         return value
 
 
+class AssignRequest(BaseModel):
+    agent_id: Optional[int] = None  # None un-assigns the ticket
+    version: Optional[int] = None  # the version the client last saw
+
+
 # ---------------------------------------------------------------------------
-# Endpoints
+# Helpers
 # ---------------------------------------------------------------------------
+
+
+def _live(db: Session):
+    """Tickets that haven't been soft-deleted.
+
+    NOTE: this is the only place (besides _find_by_key) that should call
+    db.query(Ticket) directly. Everything else goes through _live().
+    """
+    return db.query(Ticket).filter(Ticket.deleted_at.is_(None))
+
+
+def _prediction_from_ticket(ticket: Ticket) -> PredictionResponse:
+    return PredictionResponse(
+        priority=ticket.predicted_priority,
+        confidence=ticket.confidence,
+        needs_human_review=ticket.needs_human_review,
+        ticket_id=ticket.id,
+    )
+
+
+def _find_by_key(db: Session, user_id: int, key: str) -> Optional[Ticket]:
+    return (
+        db.query(Ticket)
+        .filter(Ticket.user_id == user_id, Ticket.idempotency_key == key)
+        .first()
+    )
+
+
 def _check_version(ticket: Ticket, expected: Optional[int]) -> None:
     if expected is not None and ticket.version != expected:
         raise HTTPException(
@@ -140,27 +179,16 @@ def _commit_or_conflict(db: Session) -> None:
             detail="Ticket was changed by someone else at the same moment. Reload and try again.",
         )
 
+
+# ---------------------------------------------------------------------------
+# Endpoints
+# ---------------------------------------------------------------------------
+
+
 @app.get("/health")
 def health():
     """Basic liveness check."""
     return {"status": "ok"}
-
-
-def _prediction_from_ticket(ticket: Ticket) -> PredictionResponse:
-    return PredictionResponse(
-        priority=ticket.predicted_priority,
-        confidence=ticket.confidence,
-        needs_human_review=ticket.needs_human_review,
-        ticket_id=ticket.id,
-    )
-
-
-def _find_by_key(db: Session, user_id: int, key: str) -> Optional[Ticket]:
-    return (
-        db.query(Ticket)
-        .filter(Ticket.user_id == user_id, Ticket.idempotency_key == key)
-        .first()
-    )
 
 
 @app.post("/predict", response_model=PredictionResponse)
@@ -222,12 +250,10 @@ def list_tickets(
     db: Session = Depends(get_db),
     user: User = Depends(require_role("agent", "admin")),
 ):
-    """List all logged tickets, most recent first. Agents and admins only."""
-    return db.query(Ticket).order_by(Ticket.created_at.desc()).all()
+    """List all live tickets, most recent first. Agents and admins only."""
+    return _live(db).order_by(Ticket.created_at.desc()).all()
 
 
-# NOTE: this route must stay above any /tickets/{ticket_id} GET route,
-# otherwise "review" would be read as a ticket id.
 @app.get("/tickets/review", response_model=List[TicketOut])
 def list_tickets_for_review(
     db: Session = Depends(get_db),
@@ -236,7 +262,7 @@ def list_tickets_for_review(
     """List tickets that require human review and have not been corrected.
     Agents and admins only."""
     return (
-        db.query(Ticket)
+        _live(db)
         .filter(
             Ticket.needs_human_review.is_(True),
             Ticket.confirmed_priority.is_(None),
@@ -253,15 +279,11 @@ def list_my_tickets(
 ):
     """List the logged-in user's own tickets, most recent first."""
     return (
-        db.query(Ticket)
+        _live(db)
         .filter(Ticket.user_id == user.id)
         .order_by(Ticket.created_at.desc())
         .all()
     )
-
-class AssignRequest(BaseModel):
-    agent_id: Optional[int] = None  # None un-assigns the ticket
-    version: Optional[int] = None  # the version the client last saw
 
 
 @app.get("/tickets/assigned", response_model=List[TicketOut])
@@ -271,41 +293,12 @@ def list_assigned_tickets(
 ):
     """Tickets assigned to the logged-in agent or admin."""
     return (
-        db.query(Ticket)
+        _live(db)
         .filter(Ticket.assigned_to == user.id)
         .order_by(Ticket.created_at.desc())
         .all()
     )
 
-
-@app.patch("/tickets/{ticket_id}/assign", response_model=TicketOut)
-def assign_ticket(
-    ticket_id: int,
-    body: AssignRequest,
-    db: Session = Depends(get_db),
-    admin: User = Depends(require_role("admin")),
-):
-    """Assign a ticket to an agent or admin, or unassign it. Admins only."""
-    ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
-
-    if ticket is None:
-        raise HTTPException(status_code=404, detail=f"Ticket {ticket_id} not found")
-    _check_version(ticket, body.version)
-
-    if body.agent_id is not None:
-        agent = db.query(User).filter(User.id == body.agent_id).first()
-
-        if agent is None or agent.role not in ("agent", "admin"):
-            raise HTTPException(
-                status_code=400,
-                detail="agent_id must be an existing agent or admin"
-            )
-
-    ticket.assigned_to = body.agent_id
-    _commit_or_conflict(db)
-    db.refresh(ticket)
-
-    return ticket
 
 @app.post("/tickets/{ticket_id}/correct", response_model=TicketOut)
 def correct_ticket(
@@ -319,11 +312,12 @@ def correct_ticket(
 
     This is the feedback-loop endpoint: any future retraining pipeline
     should train on confirmed_priority, never predicted_priority.
+    The correction is attributed to the logged-in user, never to a name
+    supplied by the client.
     """
-    ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
+    ticket = _live(db).filter(Ticket.id == ticket_id).first()
     if ticket is None:
         raise HTTPException(status_code=404, detail=f"Ticket {ticket_id} not found")
-
     _check_version(ticket, correction.version)
 
     ticket.confirmed_priority = correction.confirmed_priority
@@ -333,3 +327,60 @@ def correct_ticket(
     db.refresh(ticket)
 
     return ticket
+
+
+@app.patch("/tickets/{ticket_id}/assign", response_model=TicketOut)
+def assign_ticket(
+    ticket_id: int,
+    body: AssignRequest,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_role("admin")),
+):
+    """Assign a ticket to an agent or admin, or unassign it. Admins only."""
+    ticket = _live(db).filter(Ticket.id == ticket_id).first()
+    if ticket is None:
+        raise HTTPException(status_code=404, detail=f"Ticket {ticket_id} not found")
+    _check_version(ticket, body.version)
+
+    if body.agent_id is not None:
+        agent = db.query(User).filter(User.id == body.agent_id).first()
+        if agent is None or agent.role not in ("agent", "admin"):
+            raise HTTPException(
+                status_code=400, detail="agent_id must be an existing agent or admin"
+            )
+
+    ticket.assigned_to = body.agent_id
+    _commit_or_conflict(db)
+    db.refresh(ticket)
+    return ticket
+
+
+@app.delete("/tickets/{ticket_id}", status_code=204)
+def delete_ticket(
+    ticket_id: int,
+    version: Optional[int] = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Soft-delete a ticket. Admins can delete any ticket. Everyone else
+    can delete only their own, and only before it is reviewed or assigned."""
+    ticket = _live(db).filter(Ticket.id == ticket_id).first()
+    if ticket is None:
+        raise HTTPException(status_code=404, detail=f"Ticket {ticket_id} not found")
+
+    if user.role != "admin":
+        if ticket.user_id != user.id:
+            # 404, not 403, so people can't probe which ticket ids exist.
+            raise HTTPException(status_code=404, detail=f"Ticket {ticket_id} not found")
+        if ticket.confirmed_priority is not None or ticket.assigned_to is not None:
+            raise HTTPException(
+                status_code=403,
+                detail="This ticket is already being handled and can't be deleted. Ask an admin.",
+            )
+
+    _check_version(ticket, version)
+
+    ticket.deleted_at = datetime.now(timezone.utc)
+    ticket.deleted_by = user.email[:100]
+    ticket.idempotency_key = None  # frees the key
+    _commit_or_conflict(db)

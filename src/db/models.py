@@ -29,6 +29,9 @@ class Ticket(Base):
     idempotency_key = Column(String(64), nullable=True)
         # Optimistic locking: incremented automatically on every update.
     version = Column(Integer, nullable=False, default=1, server_default="1")
+        # Soft delete: NULL = live ticket.
+    deleted_at = Column(DateTime, nullable=True)
+    deleted_by = Column(String(100), nullable=True)
 
     # ML prediction
     predicted_priority = Column(String(20), nullable=False)

@@ -8,7 +8,7 @@ pytest
 fastapi
 uvicorn[standard]==0.35.0
 httpx
-sqlalchemy
+sqlalchemy==2.0.54
 psycopg2-binary
 alembic
 argon2-cffi
