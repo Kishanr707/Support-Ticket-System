@@ -356,6 +356,7 @@ def test_corrected_by_cannot_be_spoofed():
     assert response.status_code == 200
     assert response.json()["corrected_by"] == "test_admin@example.com"
 
+
 def _add_users():
     db = TestingSessionLocal()
     db.add_all([
@@ -388,3 +389,47 @@ def test_directory_hides_emails_from_agents():
 
     assert all(u["email"] is None for group in data.values() for u in group)
     assert len(data["users"]) == 1
+=======
+def _make_ticket() -> int:
+    return client.post("/predict", json={"ticket_text": "the vpn is down"}).json()["ticket_id"]
+
+
+def test_admin_delete_hides_ticket_everywhere():
+    ticket_id = _make_ticket()
+
+    assert client.delete(f"/tickets/{ticket_id}").status_code == 204
+
+    assert client.get("/tickets").json() == []
+    response = client.post(f"/tickets/{ticket_id}/correct", json={"confirmed_priority": "High"})
+    assert response.status_code == 404
+    assert client.delete(f"/tickets/{ticket_id}").status_code == 404
+
+
+def test_owner_can_delete_untouched_ticket():
+    ticket_id = _make_ticket()  # created by user id 1
+    _login_as(1)                # now acting as a normal user with id 1
+
+    assert client.delete(f"/tickets/{ticket_id}").status_code == 204
+    assert client.get("/tickets/mine").json() == []
+
+
+def test_user_cannot_delete_someone_elses_ticket():
+    ticket_id = _make_ticket()
+    _login_as(2)
+
+    assert client.delete(f"/tickets/{ticket_id}").status_code == 404
+
+
+def test_owner_cannot_delete_after_review():
+    ticket_id = _make_ticket()
+    client.post(f"/tickets/{ticket_id}/correct", json={"confirmed_priority": "High"})  # as admin
+    _login_as(1)
+
+    assert client.delete(f"/tickets/{ticket_id}").status_code == 403
+
+
+def test_delete_with_stale_version_returns_409():
+    ticket_id = _make_ticket()
+
+    assert client.delete(f"/tickets/{ticket_id}?version=99").status_code == 409
+
