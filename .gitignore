@@ -8,3 +8,7 @@ tickets.db.env
 .env
 tickets.db
 *.db
+
+.venv/
+__pycache__/
+*.pyc
