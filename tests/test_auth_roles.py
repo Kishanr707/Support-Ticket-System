@@ -66,3 +66,12 @@ def test_assign_rejects_non_admins(role):
     _login_as(role)
     response = client.patch("/tickets/1/assign", json={"agent_id": 1})
     assert response.status_code == 403
+
+def test_directory_no_token_returns_401():
+    _logged_out()
+    assert client.get("/users/directory").status_code == 401
+
+
+def test_directory_rejects_plain_users():
+    _login_as("user")
+    assert client.get("/users/directory").status_code == 403
