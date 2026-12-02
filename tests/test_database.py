@@ -356,6 +356,7 @@ def test_corrected_by_cannot_be_spoofed():
     assert response.status_code == 200
     assert response.json()["corrected_by"] == "test_admin@example.com"
 
+
 def _make_ticket() -> int:
     return client.post("/predict", json={"ticket_text": "the vpn is down"}).json()["ticket_id"]
 
@@ -398,3 +399,37 @@ def test_delete_with_stale_version_returns_409():
     ticket_id = _make_ticket()
 
     assert client.delete(f"/tickets/{ticket_id}?version=99").status_code == 409
+
+def _add_users():
+    db = TestingSessionLocal()
+    db.add_all([
+        User(name="Ann", email="ann@example.com", password_hash="x", role="admin"),
+        User(name="Bo", email="bo@example.com", password_hash="x", role="agent"),
+        User(name="Cy", email="cy@example.com", password_hash="x", role="user"),
+    ])
+    db.commit()
+    db.close()
+
+
+def test_directory_groups_users_by_role_and_admin_sees_emails():
+    _add_users()  # the default test login is an admin
+
+    data = client.get("/users/directory").json()
+
+    assert [u["name"] for u in data["admins"]] == ["Ann"]
+    assert [u["name"] for u in data["agents"]] == ["Bo"]
+    assert [u["name"] for u in data["users"]] == ["Cy"]
+    assert data["admins"][0]["email"] == "ann@example.com"
+
+
+def test_directory_hides_emails_from_agents():
+    _add_users()
+    app.dependency_overrides[get_current_user] = lambda: User(
+        id=999, name="Ag", email="ag@example.com", role="agent"
+    )
+
+    data = client.get("/users/directory").json()
+
+    assert all(u["email"] is None for group in data.values() for u in group)
+    assert len(data["users"]) == 1
+

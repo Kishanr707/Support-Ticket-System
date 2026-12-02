@@ -37,6 +37,10 @@ from sqlalchemy.orm.exc import StaleDataError
 from src.admin.routes import router as admin_router
 from src.auth.deps import get_current_user, require_role
 from src.auth.routes import router as auth_router
+
+from src.admin.routes import router as admin_router
+from src.users.routes import router as users_router
+
 from src.db.database import get_db
 from src.db.models import Ticket, User
 from src.model.predict import needs_human_review, predict_with_confidence
@@ -58,6 +62,7 @@ app = FastAPI(
 
 app.include_router(auth_router)
 app.include_router(admin_router)
+app.include_router(users_router)
 
 # CORS: without this, a browser blocks requests from a frontend running
 # on a different origin (e.g. localhost:3000) even if this server is up.
