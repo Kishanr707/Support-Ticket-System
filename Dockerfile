@@ -1,27 +1,21 @@
-# Dockerfile — packages the FastAPI backend (ML model + /predict API)
-#
-# Only src/ and the trained model artifact are copied in. Raw training
-# data (data/) is NOT included — it's not needed to serve predictions,
-# only to retrain the model, and skipping it keeps the image much
-# smaller (data/issues.csv alone is ~20MB).
+# Packages the FastAPI backend (ML model + API).
+# Raw training data (data/) is not included; it is only needed to retrain.
 
 FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install dependencies first (separate layer) so Docker can cache this
-# step and skip reinstalling every time only application code changes.
+# Dependencies first, so this layer is cached when only code changes.
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Application code and the already-trained model artifact
+COPY alembic.ini .
+COPY alembic/ alembic/
 COPY src/ src/
 COPY models/ models/
 
 EXPOSE 8000
 
-# --host 0.0.0.0 is required here, not 127.0.0.1 — inside a container,
-# binding to 127.0.0.1 makes the server unreachable from outside the
-# container even with a port mapping. This is the #1 Docker networking
-# mistake people make on their first container.
-CMD ["uvicorn", "src.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Run migrations, then start the server. "exec" lets uvicorn receive
+# stop signals directly. --host 0.0.0.0 is required inside a container.
+CMD ["sh", "-c", "alembic upgrade head && exec uvicorn src.api.main:app --host 0.0.0.0 --port 8000"]
