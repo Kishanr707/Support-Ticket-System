@@ -7,6 +7,7 @@ soft delete.
 
 Access rules:
     /health                          public
+    /health/ready                    public
     /auth/register, /auth/login      public
     /predict                         any logged-in user
     /tickets/mine                    any logged-in user
@@ -32,6 +33,7 @@ import os
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -201,6 +203,15 @@ def _commit_or_conflict(db: Session) -> None:
 def health():
     """Basic liveness check."""
     return {"status": "ok"}
+
+@app.get("/health/ready")
+def health_ready(db: Session = Depends(get_db)):
+    """Readiness check: confirms the database answers. Returns 503 if not."""
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="database unavailable")
+    return {"status": "ready"}
 
 
 @app.post("/predict", response_model=PredictionResponse)
