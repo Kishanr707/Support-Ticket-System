@@ -10,6 +10,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg2://ticket_user:${DB_PASSWORD}@db:5432/tickets
       JWT_SECRET: ${JWT_SECRET}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
     depends_on:
       db:
         condition: service_healthy
