@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from typing import List, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException
+import os
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import IntegrityError
@@ -64,15 +65,21 @@ app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(users_router)
 
-# CORS: without this, a browser blocks requests from a frontend running
-# on a different origin (e.g. localhost:3000) even if this server is up.
-# allow_origins=["*"] is fine for local development; tighten this to
-# your actual frontend's URL before any real deployment.
+# CORS: a browser only lets the frontend call this API if its origin is
+# listed here. Set CORS_ORIGINS (comma-separated) in each environment.
+_cors_origins = [
+    o.strip()
+    for o in os.environ.get(
+        "CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+    ).split(",")
+    if o.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_cors_origins,
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
 )
 
 
