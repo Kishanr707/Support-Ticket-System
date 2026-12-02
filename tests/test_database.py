@@ -356,7 +356,7 @@ def test_corrected_by_cannot_be_spoofed():
     assert response.status_code == 200
     assert response.json()["corrected_by"] == "test_admin@example.com"
 
-<<<<<<< HEAD
+
 def _make_ticket() -> int:
     return client.post("/predict", json={"ticket_text": "the vpn is down"}).json()["ticket_id"]
 
@@ -399,7 +399,7 @@ def test_delete_with_stale_version_returns_409():
     ticket_id = _make_ticket()
 
     assert client.delete(f"/tickets/{ticket_id}?version=99").status_code == 409
-=======
+
 def _add_users():
     db = TestingSessionLocal()
     db.add_all([
@@ -432,4 +432,4 @@ def test_directory_hides_emails_from_agents():
 
     assert all(u["email"] is None for group in data.values() for u in group)
     assert len(data["users"]) == 1
->>>>>>> 36616c2c (Add read-only user directory grouped by role)
+
