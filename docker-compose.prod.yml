@@ -8,12 +8,21 @@ services:
       - "443:443"
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:?set SITE_ADDRESS in .env}
+      API_ADDRESS: ${API_ADDRESS:?set API_ADDRESS in .env}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
       - backend
+      - frontend
+
+  frontend:
+    build:
+      context: ../Support-Ticket-Frontend
+      args:
+        VITE_API_URL: https://${API_ADDRESS}
+    restart: unless-stopped
 
   backend:
     build: .
@@ -21,7 +30,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg2://ticket_user:${DB_PASSWORD:?set DB_PASSWORD in .env}@db:5432/tickets
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      CORS_ORIGINS: https://${SITE_ADDRESS}
     depends_on:
       db:
         condition: service_healthy

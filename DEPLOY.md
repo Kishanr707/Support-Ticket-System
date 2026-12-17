@@ -1,6 +1,6 @@
-# Deploying the backend to AWS (one EC2 server)
+# Deploying the app to AWS (one EC2 server)
 
-Caddy (HTTPS) → FastAPI → PostgreSQL, all run by Docker Compose.
+Caddy (HTTPS) serves the React frontend and the FastAPI backend, with PostgreSQL behind it. Docker Compose runs everything.
 
 ## 0. Add the files to the repo
 Put `docker-compose.prod.yml`, `Caddyfile` and `DEPLOY.md` in the repo root, then commit and push.
@@ -37,21 +37,22 @@ From your computer:
 
 ## 5. Get the code and create secrets
 
+    git clone https://github.com/Kishanr707/Support-Ticket-Frontend.git
     git clone https://github.com/Kishanr707/Support-Ticket-System.git
     cd Support-Ticket-System
 
 Set your address. Without a domain, use your IP with dashes plus `.sslip.io`
 (for 13.201.5.9 that is `13-201-5-9.sslip.io`). With a domain, point an
-A record at the Elastic IP and use that name.
+A records for both the name and `api.` + the name at the Elastic IP.
 
     cat > .env <<END
     SITE_ADDRESS=13-201-5-9.sslip.io
     DB_PASSWORD=$(openssl rand -hex 24)
     JWT_SECRET=$(openssl rand -hex 32)
-    CORS_ORIGINS=http://localhost:3000
+    API_ADDRESS=api.13-201-5-9.sslip.io
     END
     chmod 600 .env
-    nano .env      # replace the example SITE_ADDRESS with yours
+    nano .env      # replace both example addresses with yours
 
 ## 6. Start
 
@@ -59,10 +60,10 @@ A record at the Elastic IP and use that name.
     sudo docker compose -f docker-compose.prod.yml ps
 
 The first build takes several minutes. Then open
-`https://YOUR_ADDRESS/health/ready` and `https://YOUR_ADDRESS/docs`.
+`https://YOUR_API_ADDRESS/health/ready`, then `https://YOUR_ADDRESS` for the app.
 
 ## 7. Make your first admin
-Register through `/docs` (POST /auth/register), then:
+Register on the app's sign-up page, then:
 
     sudo docker compose -f docker-compose.prod.yml exec db \
       psql -U ticket_user -d tickets \
@@ -71,7 +72,7 @@ Register through `/docs` (POST /auth/register), then:
 ## Day to day
 Update after pushing new code:
 
-    git pull && sudo docker compose -f docker-compose.prod.yml up -d --build
+    git -C ../Support-Ticket-Frontend pull && git pull && sudo docker compose -f docker-compose.prod.yml up -d --build
 
 Logs:
 
